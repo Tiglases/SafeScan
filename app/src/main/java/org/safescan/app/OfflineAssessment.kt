@@ -1,0 +1,217 @@
+package org.safescan.app
+
+import android.content.Context
+import android.net.Uri
+import org.json.JSONObject
+import java.util.Locale
+import kotlin.math.sqrt
+
+internal fun offlineRiskScore(heuristicScore: Int, maliciousProbability: Double): Int {
+    val heuristic = heuristicScore.toDouble()
+    val model = maliciousProbability * 100.0
+    if (heuristicScore == 0 && model == 0.0) return 0
+    val weightedScore = if (heuristicScore == 0) {
+        0.75 * heuristic + 0.25 * model
+    } else {
+        0.50 * heuristic + 0.50 * model
+    }
+    return maxOf(15.0, heuristic, weightedScore).coerceIn(0.0, 100.0).toInt()
+}
+
+internal fun offlineRiskLevelIndex(score: Int): Int = when {
+    score >= 80 -> 4
+    score >= 60 -> 3
+    score >= 35 -> 2
+    score >= 15 -> 1
+    else -> 0
+}
+
+internal data class Assessment(
+    val url: String,
+    val score: Int,
+    val levelIndex: Int,
+    val level: String,
+    val modelScore: Double,
+    val heuristicScore: Int,
+    val reasons: List<String>,
+)
+
+internal class OfflineAssessment(context: Context) {
+    private val appContext = context.applicationContext
+    private val forest by lazy { OfflineForest(appContext) }
+
+    fun assess(url: String): Assessment {
+        val parsed = Uri.parse(url)
+        require(parsed.scheme == "http" || parsed.scheme == "https") { "Enter a complete HTTP or HTTPS URL." }
+        require(!parsed.host.isNullOrBlank()) { "The URL has no valid host." }
+
+        val heuristic = analyzeHeuristics(url)
+        val modelScore = forest.maliciousProbability(url)
+        val score = offlineRiskScore(heuristic.first, modelScore)
+        val levelIndex = offlineRiskLevelIndex(score)
+        val level = listOf("Safe", "Likely safe", "Okay", "Likely dangerous", "Dangerous")[levelIndex]
+        val reasons = heuristic.second.toMutableList()
+        if (heuristic.first > 0) {
+            reasons += "Random Forest signal after URL-pattern warnings: ${(modelScore * 100).toInt()}% (50% model weight)."
+        } else {
+            reasons += "Random Forest checked this link with a reduced 25% weight because no suspicious URL patterns were detected."
+            reasons += "Likely safe is not a guarantee; this check does not verify site reputation or page content."
+        }
+        reasons += "Page content was not fetched; this check ran offline."
+        return Assessment(url, score, levelIndex, level, modelScore, heuristic.first, reasons)
+    }
+
+    private fun analyzeHeuristics(url: String): Pair<Int, List<String>> {
+        val uri = Uri.parse(url)
+        val host = (uri.encodedAuthority ?: "").lowercase(Locale.ROOT)
+        val path = (uri.encodedPath ?: "").lowercase(Locale.ROOT)
+        var score = 0
+        val reasons = mutableListOf<String>()
+
+        if (url.length > 200) { score += 30; reasons += "Very long URL" }
+        if ('@' in url) { score += 30; reasons += "URL contains @, which can disguise the destination" }
+        if (Regex("^\\d+\\.\\d+\\.\\d+\\.\\d+$").matches(host.substringBefore(':'))) {
+            score += 40; reasons += "URL uses an IP address instead of a domain"
+        }
+        if ("xn--" in host) { score += 20; reasons += "Internationalized or obfuscated domain" }
+        if (listOf("bit.ly", "tinyurl.com", "goo.gl", "t.co", "ow.ly", "buff.ly").any { it in host }) {
+            score += 25; reasons += "Shortened link hides its final destination"
+        }
+        if (listOf(".xyz", ".top", ".pw", ".club", ".info").any { host.endsWith(it) }) {
+            score += 20; reasons += "Uncommon or suspicious web ending"
+        }
+        val freeHosts = listOf("000webhostapp.com", "heroku.com", "glitch.me", "vercel.app", "github.io", "netlify.app", "pages.dev")
+        if (freeHosts.any { it in host }) { score += 35; reasons += "Hosted on a platform often abused for phishing" }
+        if (listOf("phishing", "malware", "login", "signin", "verify", "confirm", "update", "urgent", "suspended", "locked", "comcast", "paypal").any { it in path || it in host }) {
+            score += 15; reasons += "Suspicious keyword in the address"
+        }
+        if (uri.scheme.equals("http", true)) { score += 10; reasons += "Not a secure connection (HTTP)" }
+        if (listOf("/wp-includes/", "/wp-admin/", "/wp-content/uploads/").any { it in path }) {
+            score += 30; reasons += "Uses a sensitive WordPress system or upload path"
+        }
+        val segments = path.split('/').filter { it.isNotBlank() }
+        if (segments.size >= 5) { score += 10; reasons += "Unusually deep URL path" }
+        if (Regex("/[^/?]+\\.php(?:$|\\?)", RegexOption.IGNORE_CASE).containsMatchIn(path)) {
+            score += 20; reasons += "Runs a PHP script in the URL path"
+        }
+        if (Regex("\\.(exe|zip|scr|msi|apk)(?:$|\\?)", RegexOption.IGNORE_CASE).containsMatchIn(path)) {
+            score += 30; reasons += "URL points to a potentially risky download"
+        }
+        if (segments.any { segment -> segment.length >= 12 && segment.count(Char::isDigit) >= 4 && segment.any(Char::isLetter) }) {
+            score += 15; reasons += "URL contains a random-looking path segment"
+        }
+        if (host.count { it == '-' } >= 2 || host.count { it == '.' } >= 4) {
+            score += 10; reasons += "Unusual number of dots or dashes in the host"
+        }
+        if (reasons.isEmpty()) reasons += "No suspicious URL patterns detected"
+        return score.coerceAtMost(100) to reasons
+    }
+}
+
+private class OfflineForest(context: Context) {
+    private val vocabulary = HashMap<String, Int>()
+    private val idf: FloatArray
+    private val trees: List<ForestTree>
+    private val ngramMin: Int
+    private val ngramMax: Int
+
+    init {
+        val jsonText = context.assets.open("dataset_model.json")
+            .bufferedReader(Charsets.UTF_8).use { it.readText() }
+        val model = JSONObject(jsonText)
+        require(model.getInt("format_version") == 1) { "Unsupported model asset version." }
+        require(model.getJSONArray("classes").getInt(1) == 1) { "Model class order is unsupported." }
+        ngramMin = model.getInt("ngram_min")
+        ngramMax = model.getInt("ngram_max")
+        val vocabularyObject = model.getJSONObject("vocabulary")
+        val keys = vocabularyObject.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            vocabulary[key] = vocabularyObject.getInt(key)
+        }
+        val idfJson = model.getJSONArray("idf")
+        idf = FloatArray(idfJson.length()) { index -> idfJson.getDouble(index).toFloat() }
+        val treeJson = model.getJSONArray("trees")
+        trees = List(treeJson.length()) { index -> ForestTree(treeJson.getJSONObject(index)) }
+    }
+
+    fun maliciousProbability(url: String): Double {
+        val features = HashMap<Int, Float>()
+        val counts = HashMap<Int, Int>()
+        val normalized = url.lowercase(Locale.ROOT)
+        for (start in normalized.indices) {
+            for (size in ngramMin..ngramMax) {
+                val end = start + size
+                if (end > normalized.length) break
+                val feature = vocabulary[normalized.substring(start, end)] ?: continue
+                counts[feature] = (counts[feature] ?: 0) + 1
+            }
+        }
+        var squaredNorm = 0.0
+        counts.forEach { (index, count) ->
+            val value = count * idf[index]
+            features[index] = value
+            squaredNorm += value * value
+        }
+        if (squaredNorm > 0.0) {
+            val norm = sqrt(squaredNorm).toFloat()
+            features.replaceAll { _, value -> value / norm }
+        }
+
+        val parsed = Uri.parse(url)
+        val host = (parsed.encodedAuthority ?: "").lowercase(Locale.ROOT)
+        val path = parsed.encodedPath?.takeIf { it.isNotEmpty() } ?: ""
+        val numeric = floatArrayOf(
+            url.length.toFloat(),
+            host.length.toFloat(),
+            path.length.toFloat(),
+            host.count { it == '.' }.toFloat(),
+            url.count(Char::isDigit).toFloat(),
+            if (host.replace(":", "").replace(".", "").isNotEmpty()
+                && host.replace(":", "").replace(".", "").all(Char::isDigit)) 1f else 0f,
+            if ("xn--" in host) 1f else 0f,
+        )
+        numeric.forEachIndexed { index, value -> features[idf.size + index] = value }
+
+        return trees.sumOf { it.predict(features) } / trees.size
+    }
+}
+
+private class ForestTree(json: JSONObject) {
+    private val left = json.intArray("left")
+    private val right = json.intArray("right")
+    private val feature = json.intArray("feature")
+    private val threshold = json.doubleArray("threshold")
+    private val values: Array<DoubleArray> = json.getJSONArray("value").let { nodes ->
+        Array(nodes.length()) { node ->
+            val classes = nodes.getJSONArray(node)
+            DoubleArray(classes.length()) { index -> classes.getDouble(index) }
+        }
+    }
+
+    fun predict(features: Map<Int, Float>): Double {
+        var node = 0
+        while (feature[node] >= 0) {
+            val value = features[feature[node]] ?: 0f
+            node = if (value.toDouble() <= threshold[node]) left[node] else right[node]
+        }
+        val counts = values[node]
+        val total = counts.sum()
+        return if (total == 0.0) 0.0 else counts[1] / total
+    }
+}
+
+private fun JSONObject.intArray(name: String): IntArray {
+    val array = getJSONArray(name)
+    return IntArray(array.length()) { index -> array.getInt(index) }
+}
+
+private fun JSONObject.floatArray(name: String): FloatArray {
+    val array = getJSONArray(name)
+    return FloatArray(array.length()) { index -> array.getDouble(index).toFloat() }
+}
+
+private fun JSONObject.doubleArray(name: String): DoubleArray {
+    val array = getJSONArray(name)
+    return DoubleArray(array.length()) { index -> array.getDouble(index) }
+}
