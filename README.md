@@ -39,7 +39,11 @@ Install on a connected device or emulator:
 .\gradlew.bat installDebug
 ```
 
-The home screen opens directly to the live camera, and QR detection starts automatically inside the on-screen frame. Android camera permission is requested before the live preview is shown. The top-left menu contains the guide, image upload or manual link entry, and About SafeScan. The QR detector model is packaged with the app for offline scanning.
+The home screen opens directly to the live camera, and QR detection starts automatically inside the on-screen frame. Android camera permission is requested before the live preview is shown. The top-left menu contains the guide, image upload or manual link entry, About SafeScan, and Settings. The QR detector model is packaged with the app for offline scanning.
+
+## Appearance and camera settings
+
+Settings provides Light, Dark, and device-following appearance modes. Theme choice is stored on the device. The QR camera box can be switched off, and its frame can be Green, White, or Black. The launcher and Android 12 splash icon use the neon QR security artwork.
 
 ## Offline model updates
 

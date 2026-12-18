@@ -1,6 +1,7 @@
 package org.safescan.app
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -38,16 +39,20 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.IconButton
@@ -55,12 +60,15 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -68,8 +76,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
@@ -96,10 +106,39 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
-private val Ink = Color(0xFF171917)
-private val Muted = Color(0xFF737875)
-private val Paper = Color(0xFFF3F4F2)
-private val Green = Color(0xFF078B61)
+private data class SafeScanPalette(
+    val ink: Color,
+    val muted: Color,
+    val paper: Color,
+    val green: Color,
+    val background: Color,
+    val surface: Color,
+    val divider: Color,
+)
+
+private val LightPalette = SafeScanPalette(
+    ink = Color(0xFF171917),
+    muted = Color(0xFF737875),
+    paper = Color(0xFFF3F4F2),
+    green = Color(0xFF078B61),
+    background = Color.White,
+    surface = Color.White,
+    divider = Color(0xFFE7E9E7),
+)
+private val DarkPalette = SafeScanPalette(
+    ink = Color(0xFFF1F7F4),
+    muted = Color(0xFFAAB8B2),
+    paper = Color(0xFF1E2925),
+    green = Color(0xFF32F5A2),
+    background = Color(0xFF0B100E),
+    surface = Color(0xFF141D19),
+    divider = Color(0xFF33413B),
+)
+private val LocalSafeScanPalette = staticCompositionLocalOf { LightPalette }
+private val Ink: Color @Composable get() = LocalSafeScanPalette.current.ink
+private val Muted: Color @Composable get() = LocalSafeScanPalette.current.muted
+private val Paper: Color @Composable get() = LocalSafeScanPalette.current.paper
+private val Green: Color @Composable get() = LocalSafeScanPalette.current.green
 private val RiskColors = listOf(
     Color(0xFF078B61),
     Color(0xFF61A97E),
@@ -116,7 +155,9 @@ private val RiskDescriptions = listOf(
     "This address has strong warning signs. Do not enter personal information.",
 )
 
-private enum class Screen { Scan, Enter, Checking, Resetting, Result, Guide, About }
+private enum class Screen { Scan, Enter, Checking, Resetting, Result, Guide, About, Settings }
+private enum class ThemeMode { Light, Dark, System }
+private enum class FrameColor { Green, White, Black }
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -129,6 +170,13 @@ class MainActivity : ComponentActivity() {
 private fun SafeScanApp() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val prefs = remember { context.getSharedPreferences("safescan_settings", Context.MODE_PRIVATE) }
+    val systemDark = isSystemInDarkTheme()
+    var themeMode by remember { mutableStateOf(ThemeMode.valueOf(prefs.getString("theme_mode", ThemeMode.System.name) ?: ThemeMode.System.name)) }
+    var qrBoxEnabled by remember { mutableStateOf(prefs.getBoolean("qr_box_enabled", true)) }
+    var frameColor by remember { mutableStateOf(FrameColor.valueOf(prefs.getString("qr_box_color", FrameColor.Green.name) ?: FrameColor.Green.name)) }
+    val isDark = themeMode == ThemeMode.Dark || themeMode == ThemeMode.System && systemDark
+    val palette = if (isDark) DarkPalette else LightPalette
     val offlineAssessment = remember { OfflineAssessment(context.applicationContext) }
     val scanner = remember {
         BarcodeScanning.getClient(
@@ -259,19 +307,27 @@ private fun SafeScanApp() {
         screen = Screen.Scan
     }
 
-    MaterialTheme(colorScheme = lightColorScheme(
-        primary = Green,
-        onPrimary = Color.White,
-        background = Color.White,
-        surface = Color.White,
-        onSurface = Ink,
-        error = RiskColors[4],
-    )) {
+    CompositionLocalProvider(LocalSafeScanPalette provides palette) {
+        MaterialTheme(colorScheme = if (isDark) darkColorScheme(
+            primary = palette.green,
+            onPrimary = Color.Black,
+            background = palette.background,
+            surface = palette.surface,
+            onSurface = palette.ink,
+            error = RiskColors[4],
+        ) else lightColorScheme(
+            primary = palette.green,
+            onPrimary = Color.White,
+            background = palette.background,
+            surface = palette.surface,
+            onSurface = palette.ink,
+            error = RiskColors[4],
+        )) {
         Scaffold(
-            containerColor = Color.White,
+            containerColor = palette.background,
             contentWindowInsets = WindowInsets.navigationBars,
         ) { padding ->
-            Surface(Modifier.fillMaxSize().padding(padding), color = Color.White) {
+            Surface(Modifier.fillMaxSize().padding(padding), color = palette.background) {
                 AnimatedContent(targetState = screen, label = "safe-scan-screen") { activeScreen ->
                     when (activeScreen) {
                         Screen.Scan -> ScanPage(
@@ -284,6 +340,13 @@ private fun SafeScanApp() {
                             onType = { screen = Screen.Enter; error = null },
                             onGuide = { screen = Screen.Guide; error = null },
                             onAbout = { screen = Screen.About },
+                            onSettings = { screen = Screen.Settings },
+                            qrBoxEnabled = qrBoxEnabled,
+                            frameColor = when (frameColor) {
+                                FrameColor.Green -> Color(0xFF32F5A2)
+                                FrameColor.White -> Color.White
+                                FrameColor.Black -> Color.Black
+                            },
                         )
                         Screen.Enter -> EnterPage(
                             value = codeText,
@@ -304,11 +367,31 @@ private fun SafeScanApp() {
                         } ?: CheckingPage(currentUrl)
                         Screen.Guide -> GuidePage(onBack = { screen = Screen.Scan })
                         Screen.About -> AboutPage(onBack = { screen = Screen.Scan })
+                        Screen.Settings -> SettingsPage(
+                            themeMode = themeMode,
+                            systemDark = systemDark,
+                            qrBoxEnabled = qrBoxEnabled,
+                            frameColor = frameColor,
+                            onThemeModeChange = {
+                                themeMode = it
+                                prefs.edit().putString("theme_mode", it.name).apply()
+                            },
+                            onQrBoxEnabledChange = {
+                                qrBoxEnabled = it
+                                prefs.edit().putBoolean("qr_box_enabled", it).apply()
+                            },
+                            onFrameColorChange = {
+                                frameColor = it
+                                prefs.edit().putString("qr_box_color", it.name).apply()
+                            },
+                            onBack = { screen = Screen.Scan },
+                        )
                     }
                 }
             }
         }
     }
+}
 }
 
 @Composable
@@ -322,11 +405,14 @@ private fun ScanPage(
     onType: () -> Unit,
     onGuide: () -> Unit,
     onAbout: () -> Unit,
+    onSettings: () -> Unit,
+    qrBoxEnabled: Boolean,
+    frameColor: Color,
 ) {
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         if (cameraGranted) {
             CameraPreview(onCode = onCameraResult, onCodeLost = onCameraCodeLost)
-            QrFrame(Modifier.size(264.dp).align(Alignment.Center))
+            if (qrBoxEnabled) QrFrame(Modifier.size(264.dp).align(Alignment.Center), frameColor)
         } else {
             Column(
                 modifier = Modifier.align(Alignment.Center).padding(28.dp),
@@ -342,6 +428,7 @@ private fun ScanPage(
             onGuide = onGuide,
             onUploadOrType = onType,
             onAbout = onAbout,
+            onSettings = onSettings,
             modifier = Modifier.align(Alignment.TopStart).padding(16.dp),
         )
         Column(
@@ -369,7 +456,7 @@ private fun ScanPage(
 }
 
 @Composable
-private fun QrFrame(modifier: Modifier = Modifier) {
+private fun QrFrame(modifier: Modifier = Modifier, color: Color) {
     Canvas(modifier) {
         val strokeWidth = 6.dp.toPx()
         val inset = strokeWidth / 2
@@ -379,14 +466,14 @@ private fun QrFrame(modifier: Modifier = Modifier) {
         val right = size.width - inset
         val bottom = size.height - inset
 
-        drawLine(Color(0xFF32F5A2), Offset(left, top + cornerLength), Offset(left, top), strokeWidth, cap = StrokeCap.Round)
-        drawLine(Color(0xFF32F5A2), Offset(left, top), Offset(left + cornerLength, top), strokeWidth, cap = StrokeCap.Round)
-        drawLine(Color(0xFF32F5A2), Offset(right - cornerLength, top), Offset(right, top), strokeWidth, cap = StrokeCap.Round)
-        drawLine(Color(0xFF32F5A2), Offset(right, top), Offset(right, top + cornerLength), strokeWidth, cap = StrokeCap.Round)
-        drawLine(Color(0xFF32F5A2), Offset(left, bottom - cornerLength), Offset(left, bottom), strokeWidth, cap = StrokeCap.Round)
-        drawLine(Color(0xFF32F5A2), Offset(left, bottom), Offset(left + cornerLength, bottom), strokeWidth, cap = StrokeCap.Round)
-        drawLine(Color(0xFF32F5A2), Offset(right - cornerLength, bottom), Offset(right, bottom), strokeWidth, cap = StrokeCap.Round)
-        drawLine(Color(0xFF32F5A2), Offset(right, bottom - cornerLength), Offset(right, bottom), strokeWidth, cap = StrokeCap.Round)
+        drawLine(color, Offset(left, top + cornerLength), Offset(left, top), strokeWidth, cap = StrokeCap.Round)
+        drawLine(color, Offset(left, top), Offset(left + cornerLength, top), strokeWidth, cap = StrokeCap.Round)
+        drawLine(color, Offset(right - cornerLength, top), Offset(right, top), strokeWidth, cap = StrokeCap.Round)
+        drawLine(color, Offset(right, top), Offset(right, top + cornerLength), strokeWidth, cap = StrokeCap.Round)
+        drawLine(color, Offset(left, bottom - cornerLength), Offset(left, bottom), strokeWidth, cap = StrokeCap.Round)
+        drawLine(color, Offset(left, bottom), Offset(left + cornerLength, bottom), strokeWidth, cap = StrokeCap.Round)
+        drawLine(color, Offset(right - cornerLength, bottom), Offset(right, bottom), strokeWidth, cap = StrokeCap.Round)
+        drawLine(color, Offset(right, bottom - cornerLength), Offset(right, bottom), strokeWidth, cap = StrokeCap.Round)
     }
 }
 
@@ -395,6 +482,7 @@ private fun CameraMenu(
     onGuide: () -> Unit,
     onUploadOrType: () -> Unit,
     onAbout: () -> Unit,
+    onSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -420,6 +508,96 @@ private fun CameraMenu(
                 leadingIcon = { Icon(Icons.Filled.Info, contentDescription = null) },
                 onClick = { expanded = false; onAbout() },
             )
+            DropdownMenuItem(
+                text = { Text("Settings") },
+                leadingIcon = { Icon(Icons.Filled.Settings, contentDescription = null) },
+                onClick = { expanded = false; onSettings() },
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingsPage(
+    themeMode: ThemeMode,
+    systemDark: Boolean,
+    qrBoxEnabled: Boolean,
+    frameColor: FrameColor,
+    onThemeModeChange: (ThemeMode) -> Unit,
+    onQrBoxEnabledChange: (Boolean) -> Unit,
+    onFrameColorChange: (FrameColor) -> Unit,
+    onBack: () -> Unit,
+) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 22.dp, vertical = 18.dp)) {
+        TextButton(onClick = onBack, contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
+            Text("‹  Camera", color = Green)
+        }
+        Spacer(Modifier.height(10.dp))
+        Text("Settings", fontSize = 25.sp, fontWeight = FontWeight.Bold, color = Ink)
+        Spacer(Modifier.height(24.dp))
+
+        Text("Appearance", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Muted)
+        Spacer(Modifier.height(12.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Filled.LightMode, contentDescription = "Light mode", tint = if (themeMode != ThemeMode.Dark) Green else Muted)
+            Spacer(Modifier.width(12.dp))
+            Switch(
+                checked = themeMode == ThemeMode.Dark || themeMode == ThemeMode.System && systemDark,
+                onCheckedChange = { onThemeModeChange(if (it) ThemeMode.Dark else ThemeMode.Light) },
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(12.dp))
+            Icon(Icons.Filled.DarkMode, contentDescription = "Dark mode", tint = if (themeMode == ThemeMode.Dark || themeMode == ThemeMode.System && systemDark) Green else Muted)
+        }
+        Spacer(Modifier.height(8.dp))
+        val currentMode = when (themeMode) {
+            ThemeMode.Light -> "Light mode"
+            ThemeMode.Dark -> "Dark mode"
+            ThemeMode.System -> "Following device: ${if (systemDark) "Dark mode" else "Light mode"}"
+        }
+        Text("Current: $currentMode", color = Muted, fontSize = 13.sp)
+        Spacer(Modifier.height(12.dp))
+        OutlinedButton(
+            onClick = { onThemeModeChange(ThemeMode.System) },
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(10.dp),
+            colors = ButtonDefaults.outlinedButtonColors(
+                containerColor = if (themeMode == ThemeMode.System) Paper else Color.Transparent,
+                contentColor = Ink,
+            ),
+        ) { Text("Follow device settings", fontWeight = FontWeight.SemiBold) }
+
+        Spacer(Modifier.height(28.dp))
+        androidx.compose.material3.HorizontalDivider(color = LocalSafeScanPalette.current.divider)
+        Spacer(Modifier.height(24.dp))
+
+        Text("QR camera box", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Muted)
+        Spacer(Modifier.height(10.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("Show QR placement box", color = Ink, modifier = Modifier.weight(1f))
+            Switch(checked = qrBoxEnabled, onCheckedChange = onQrBoxEnabledChange)
+        }
+        Spacer(Modifier.height(18.dp))
+        Text("Frame color", color = Muted, fontSize = 13.sp)
+        Spacer(Modifier.height(10.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FrameColor.entries.forEach { option ->
+                val selected = frameColor == option
+                val color = when (option) {
+                    FrameColor.Green -> Color(0xFF32F5A2)
+                    FrameColor.White -> Color.White
+                    FrameColor.Black -> Color.Black
+                }
+                FilterChip(
+                    selected = selected,
+                    onClick = { onFrameColorChange(option) },
+                    enabled = qrBoxEnabled,
+                    label = { Text(option.name) },
+                    leadingIcon = {
+                        Box(Modifier.size(16.dp).clip(RoundedCornerShape(4.dp)).background(color))
+                    },
+                )
+            }
         }
     }
 }
@@ -611,7 +789,7 @@ private fun GuidePage(onBack: () -> Unit) {
                     Text(RiskDescriptions[index], color = Muted, fontSize = 12.sp)
                 }
             }
-            if (index < RiskNames.lastIndex) androidx.compose.material3.HorizontalDivider(color = Color(0xFFE7E9E7))
+            if (index < RiskNames.lastIndex) androidx.compose.material3.HorizontalDivider(color = LocalSafeScanPalette.current.divider)
         }
         Spacer(Modifier.height(20.dp))
         Text("WHAT WE LOOK FOR", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp)
@@ -687,7 +865,7 @@ private fun UrlStrip(url: String) {
     ) {
         Icon(Icons.Filled.QrCodeScanner, contentDescription = null, tint = Muted, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(8.dp))
-        Text(url, color = Color(0xFF414642), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        Text(url, color = Ink, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
         Spacer(Modifier.width(8.dp))
         Text("LINK", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
     }
@@ -700,7 +878,7 @@ private fun ReasonRow(text: String, color: Color) {
         Spacer(Modifier.width(10.dp))
         Text(text, color = Ink, fontSize = 14.sp)
     }
-    androidx.compose.material3.HorizontalDivider(color = Color(0xFFE7E9E7))
+    androidx.compose.material3.HorizontalDivider(color = LocalSafeScanPalette.current.divider)
 }
 
 @Composable
