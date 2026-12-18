@@ -56,7 +56,7 @@ The generated asset is `app/src/main/assets/dataset_model.json.gz`. For a custom
 
 ## Scoring and navigation
 
-Android assessment checks both URL patterns and the packaged Random Forest on every link. With no heuristic warning, the score uses 70% heuristics and 30% Forest and remains at Safe or Likely safe. With a heuristic warning, the score uses 70% Forest and 30% heuristics, and never falls below the heuristic score. The five labels indicate increasing concern, not guaranteed classifications. A clean-looking URL can still be malicious, and SafeScan does not fetch page content or verify site reputation. The Python CLI may differ because Engine 3 can run destination checks when networking is available.
+Android assessment checks both URL patterns and the packaged Random Forest on every link. With no heuristic warning, the score uses 80% heuristics and 20% Forest. With a heuristic warning, the score uses 50% heuristics and 50% Forest and never falls below the heuristic score. Dangerous starts at 70, Likely dangerous at 60, Okay at 35, and Likely safe at 15. The five labels indicate increasing concern, not guaranteed classifications. A clean-looking URL can still be malicious, and SafeScan does not fetch page content or verify site reputation. The Python CLI may differ because Engine 3 can run destination checks when networking is available.
 
 Levels are Safe, Likely safe, Okay, Likely dangerous, and Dangerous, with green, light green, amber, orange, and red styling. SafeScan opens a Safe URL in the external browser after showing the result briefly. Likely safe returns to scanning; Okay and higher show a red/orange Proceed anyway action. User-initiated link opening occurs outside SafeScan.
 

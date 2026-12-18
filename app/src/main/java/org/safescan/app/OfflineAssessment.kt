@@ -11,16 +11,16 @@ internal fun offlineRiskScore(heuristicScore: Int, maliciousProbability: Double)
     val model = maliciousProbability * 100.0
     if (heuristicScore == 0 && model == 0.0) return 0
     val weightedScore = if (heuristicScore == 0) {
-        0.70 * heuristic + 0.30 * model
+        0.80 * heuristic + 0.20 * model
     } else {
-        0.30 * heuristic + 0.70 * model
+        0.50 * heuristic + 0.50 * model
     }
     val finalScore = if (heuristicScore == 0) weightedScore else maxOf(heuristic, weightedScore)
     return finalScore.coerceIn(0.0, 100.0).toInt()
 }
 
 internal fun offlineRiskLevelIndex(score: Int): Int = when {
-    score >= 80 -> 4
+    score >= 70 -> 4
     score >= 60 -> 3
     score >= 35 -> 2
     score >= 15 -> 1
@@ -53,9 +53,9 @@ internal class OfflineAssessment(context: Context) {
         val level = listOf("Safe", "Likely safe", "Okay", "Likely dangerous", "Dangerous")[levelIndex]
         val reasons = heuristic.second.toMutableList()
         if (heuristic.first > 0) {
-            reasons += "Random Forest signal after URL-pattern warnings: ${(modelScore * 100).toInt()}% (70% model weight)."
+            reasons += "Random Forest signal after URL-pattern warnings: ${(modelScore * 100).toInt()}% (50% model weight)."
         } else {
-            reasons += "Random Forest checked this link with a reduced 30% weight because no suspicious URL patterns were detected."
+            reasons += "Random Forest checked this link with a reduced 20% weight because no suspicious URL patterns were detected."
             reasons += "Likely safe is not a guarantee; this check does not verify site reputation or page content."
         }
         reasons += "Page content was not fetched; this check ran offline."
