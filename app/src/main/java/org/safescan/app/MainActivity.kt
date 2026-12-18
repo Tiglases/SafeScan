@@ -88,6 +88,7 @@ import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.barcode.BarcodeScannerOptions
 import com.google.mlkit.vision.common.InputImage
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
@@ -115,7 +116,7 @@ private val RiskDescriptions = listOf(
     "This address has strong warning signs. Do not enter personal information.",
 )
 
-private enum class Screen { Scan, Enter, Checking, Result, Guide, About }
+private enum class Screen { Scan, Enter, Checking, Resetting, Result, Guide, About }
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -190,6 +191,24 @@ private fun SafeScanApp() {
         if (lastCameraPayload == raw) return
         lastCameraPayload = raw
         checkCode(raw)
+    }
+
+    fun resetForScan() {
+        assessmentRequestId += 1
+        assessment = null
+        currentUrl = ""
+        lastCameraPayload = null
+        codeText = ""
+        error = null
+        screen = Screen.Resetting
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                context.cacheDir.deleteRecursively()
+                context.externalCacheDir?.deleteRecursively()
+            }
+            delay(2000)
+            screen = Screen.Scan
+        }
     }
 
     val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -275,16 +294,12 @@ private fun SafeScanApp() {
                             onBack = { screen = Screen.Scan; error = null },
                         )
                         Screen.Checking -> CheckingPage(currentUrl)
+                        Screen.Resetting -> ResettingPage()
                         Screen.Result -> assessment?.let { result ->
                             ResultPage(
                                 result = result,
                                 onProceed = { openUrl(result.url) },
-                                onScanAnother = {
-                                    assessmentRequestId += 1
-                                    assessment = null
-                                    currentUrl = ""
-                                    screen = Screen.Scan
-                                },
+                                onScanAnother = ::resetForScan,
                             )
                         } ?: CheckingPage(currentUrl)
                         Screen.Guide -> GuidePage(onBack = { screen = Screen.Scan })
@@ -483,6 +498,22 @@ private fun CheckingPage(url: String) {
         Text("The engines are checking this code for warning signs.", color = Muted, fontSize = 14.sp)
         Spacer(Modifier.height(24.dp))
         UrlStrip(url)
+    }
+}
+
+@Composable
+private fun ResettingPage() {
+    Column(
+        Modifier.fillMaxSize().padding(horizontal = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text("Preparing next scan", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Ink)
+        Spacer(Modifier.height(48.dp))
+        CircularProgressIndicator(color = Green, strokeWidth = 3.dp, modifier = Modifier.size(48.dp))
+        Spacer(Modifier.height(22.dp))
+        Text("Clearing temporary data", fontSize = 30.sp, fontWeight = FontWeight.Bold, color = Ink)
+        Text("SafeScan is resetting the scanner for the next QR code.", color = Muted, fontSize = 14.sp)
     }
 }
 
