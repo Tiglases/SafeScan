@@ -5,11 +5,11 @@ import org.junit.Test
 
 class OfflineAssessmentTest {
     @Test
-    fun cleanLookingUrlKeepsForestOnlyAtTwelvePointFivePercent() {
+    fun cleanLookingUrlKeepsForestOnlyAtThirtyPercent() {
         val score = offlineRiskScore(heuristicScore = 0, maliciousProbability = 1.0)
 
-        assertEquals(12, score)
-        assertEquals(0, offlineRiskLevelIndex(score))
+        assertEquals(30, score)
+        assertEquals(1, offlineRiskLevelIndex(score))
     }
 
     @Test
@@ -24,8 +24,8 @@ class OfflineAssessmentTest {
     fun suspiciousUrlUsesModelLedBlend() {
         val score = offlineRiskScore(heuristicScore = 15, maliciousProbability = 1.0)
 
-        assertEquals(89, score)
-        assertEquals(4, offlineRiskLevelIndex(score))
+        assertEquals(74, score)
+        assertEquals(3, offlineRiskLevelIndex(score))
     }
 
     @Test
