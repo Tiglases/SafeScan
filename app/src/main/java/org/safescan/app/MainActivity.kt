@@ -175,6 +175,7 @@ private fun SafeScanApp() {
     var themeMode by remember { mutableStateOf(ThemeMode.valueOf(prefs.getString("theme_mode", ThemeMode.System.name) ?: ThemeMode.System.name)) }
     var qrBoxEnabled by remember { mutableStateOf(prefs.getBoolean("qr_box_enabled", true)) }
     var frameColor by remember { mutableStateOf(FrameColor.valueOf(prefs.getString("qr_box_color", FrameColor.Green.name) ?: FrameColor.Green.name)) }
+    var openSafeLinksAutomatically by remember { mutableStateOf(prefs.getBoolean("open_safe_links_automatically", false)) }
     val isDark = themeMode == ThemeMode.Dark || themeMode == ThemeMode.System && systemDark
     val palette = if (isDark) DarkPalette else LightPalette
     val offlineAssessment = remember { OfflineAssessment(context.applicationContext) }
@@ -224,6 +225,9 @@ private fun SafeScanApp() {
                     if (assessmentRequestId == requestId) {
                         assessment = it
                         screen = Screen.Result
+                        if (openSafeLinksAutomatically && it.levelIndex < 2) {
+                            openUrl(it.url)
+                        }
                     }
                 }
                 .onFailure {
@@ -372,6 +376,7 @@ private fun SafeScanApp() {
                             systemDark = systemDark,
                             qrBoxEnabled = qrBoxEnabled,
                             frameColor = frameColor,
+                            openSafeLinksAutomatically = openSafeLinksAutomatically,
                             onThemeModeChange = {
                                 themeMode = it
                                 prefs.edit().putString("theme_mode", it.name).apply()
@@ -383,6 +388,10 @@ private fun SafeScanApp() {
                             onFrameColorChange = {
                                 frameColor = it
                                 prefs.edit().putString("qr_box_color", it.name).apply()
+                            },
+                            onOpenSafeLinksAutomaticallyChange = {
+                                openSafeLinksAutomatically = it
+                                prefs.edit().putBoolean("open_safe_links_automatically", it).apply()
                             },
                             onBack = { screen = Screen.Scan },
                         )
@@ -523,9 +532,11 @@ private fun SettingsPage(
     systemDark: Boolean,
     qrBoxEnabled: Boolean,
     frameColor: FrameColor,
+    openSafeLinksAutomatically: Boolean,
     onThemeModeChange: (ThemeMode) -> Unit,
     onQrBoxEnabledChange: (Boolean) -> Unit,
     onFrameColorChange: (FrameColor) -> Unit,
+    onOpenSafeLinksAutomaticallyChange: (Boolean) -> Unit,
     onBack: () -> Unit,
 ) {
     Column(Modifier.fillMaxSize().padding(horizontal = 22.dp, vertical = 18.dp)) {
@@ -599,6 +610,22 @@ private fun SettingsPage(
                 )
             }
         }
+
+        Spacer(Modifier.height(28.dp))
+        androidx.compose.material3.HorizontalDivider(color = LocalSafeScanPalette.current.divider)
+        Spacer(Modifier.height(24.dp))
+
+        Text("Link opening", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Muted)
+        Spacer(Modifier.height(10.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("Open safe links automatically", color = Ink, modifier = Modifier.weight(1f))
+            Switch(
+                checked = openSafeLinksAutomatically,
+                onCheckedChange = onOpenSafeLinksAutomaticallyChange,
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        Text("Only Safe and Likely safe results will open in your browser.", color = Muted, fontSize = 13.sp)
     }
 }
 

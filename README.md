@@ -43,7 +43,7 @@ The home screen opens directly to the live camera, and QR detection starts autom
 
 ## Appearance and camera settings
 
-Settings provides Light, Dark, and device-following appearance modes. Theme choice is stored on the device. The QR camera box can be switched off, and its frame can be Green, White, or Black. The launcher and Android 12 splash icon use the neon QR security artwork.
+Settings provides Light, Dark, and device-following appearance modes. Theme choice is stored on the device. The QR camera box can be switched off, and its frame can be Green, White, or Black. Safe and Likely safe links can optionally open in the browser automatically. The launcher and Android 12 splash icon use the full-size neon QR security artwork.
 
 ## Offline model updates
 
