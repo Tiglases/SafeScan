@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -198,6 +199,7 @@ private fun SafeScanApp() {
     }
 
     fun openUrl(url: String) {
+        if (!openSafeLinksAutomatically) return
         runCatching {
             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
         }.onFailure {
@@ -293,14 +295,6 @@ private fun SafeScanApp() {
 
     LaunchedEffect(Unit) {
         if (!cameraGranted) cameraPermission.launch(Manifest.permission.CAMERA)
-    }
-
-    LaunchedEffect(assessment) {
-        val result = assessment
-        if (screen == Screen.Result && result?.levelIndex == 0) {
-            kotlinx.coroutines.delay(1200)
-            openUrl(result.url)
-        }
     }
 
     BackHandler(enabled = screen != Screen.Scan) {
@@ -447,7 +441,14 @@ private fun ScanPage(
             Button(
                 onClick = onUpload,
                 shape = RoundedCornerShape(10.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Green),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = frameColor,
+                    contentColor = when (frameColor) {
+                        Color.Black -> Color.White
+                        Color.White -> Color.Black
+                        else -> Color.Black
+                    },
+                ),
             ) {
                 Icon(Icons.Filled.Image, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
@@ -638,7 +639,7 @@ private fun EnterPage(
     onCheck: () -> Unit,
     onBack: () -> Unit,
 ) {
-    Column(Modifier.fillMaxSize().padding(horizontal = 22.dp, vertical = 18.dp)) {
+    Column(Modifier.fillMaxSize().imePadding().padding(horizontal = 22.dp, vertical = 18.dp)) {
         TextButton(onClick = onBack, contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
             Text("‹  Scan", color = Green)
         }
