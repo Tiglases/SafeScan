@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -412,6 +413,7 @@ private fun ScanPage(
     qrBoxEnabled: Boolean,
     frameColor: Color,
 ) {
+    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         if (cameraGranted) {
             CameraPreview(onCode = onCameraResult, onCodeLost = onCameraCodeLost)
@@ -432,7 +434,7 @@ private fun ScanPage(
             onUploadOrType = onType,
             onAbout = onAbout,
             onSettings = onSettings,
-            modifier = Modifier.align(Alignment.TopStart).padding(start = 16.dp, top = 72.dp),
+            modifier = Modifier.align(Alignment.TopStart).padding(start = 16.dp, top = statusBarTop + 48.dp),
         )
         Column(
             Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 24.dp, vertical = 28.dp),
@@ -460,12 +462,19 @@ private fun ScanPage(
                     Text("Upload QR image", fontWeight = FontWeight.SemiBold)
                 }
                 Spacer(Modifier.width(10.dp))
-                OutlinedButton(
+                Button(
                     onClick = onType,
                     modifier = Modifier.height(40.dp),
                     shape = RoundedCornerShape(10.dp),
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = frameColor,
+                        contentColor = when (frameColor) {
+                            Color.Black -> Color.White
+                            Color.White -> Color.Black
+                            else -> Color.Black
+                        },
+                    ),
                 ) {
                     Text("Insert link", fontWeight = FontWeight.SemiBold)
                 }
@@ -486,13 +495,59 @@ private fun QrFrame(modifier: Modifier = Modifier, color: Color) {
     Canvas(modifier) {
         val strokeWidth = 6.dp.toPx()
         val inset = strokeWidth / 2
-        drawRoundRect(
+        val radius = 12.dp.toPx()
+        val cornerLength = size.minDimension * 0.2f
+        val right = size.width - inset
+        val bottom = size.height - inset
+        val arcStyle = androidx.compose.ui.graphics.drawscope.Stroke(width = strokeWidth)
+
+        drawArc(
             color = color,
+            startAngle = 180f,
+            sweepAngle = 90f,
+            useCenter = false,
             topLeft = Offset(inset, inset),
-            size = androidx.compose.ui.geometry.Size(size.width - strokeWidth, size.height - strokeWidth),
-            cornerRadius = androidx.compose.ui.geometry.CornerRadius(12.dp.toPx()),
-            style = androidx.compose.ui.graphics.drawscope.Stroke(width = strokeWidth),
+            size = androidx.compose.ui.geometry.Size(radius * 2f, radius * 2f),
+            style = arcStyle,
         )
+        drawLine(color, Offset(inset + radius, inset), Offset(inset + cornerLength, inset), strokeWidth, cap = StrokeCap.Round)
+        drawLine(color, Offset(inset, inset + radius), Offset(inset, inset + cornerLength), strokeWidth, cap = StrokeCap.Round)
+
+        drawArc(
+            color = color,
+            startAngle = 270f,
+            sweepAngle = 90f,
+            useCenter = false,
+            topLeft = Offset(right - radius * 2f, inset),
+            size = androidx.compose.ui.geometry.Size(radius * 2f, radius * 2f),
+            style = arcStyle,
+        )
+        drawLine(color, Offset(right - cornerLength, inset), Offset(right - radius, inset), strokeWidth, cap = StrokeCap.Round)
+        drawLine(color, Offset(right, inset + radius), Offset(right, inset + cornerLength), strokeWidth, cap = StrokeCap.Round)
+
+        drawArc(
+            color = color,
+            startAngle = 0f,
+            sweepAngle = 90f,
+            useCenter = false,
+            topLeft = Offset(right - radius * 2f, bottom - radius * 2f),
+            size = androidx.compose.ui.geometry.Size(radius * 2f, radius * 2f),
+            style = arcStyle,
+        )
+        drawLine(color, Offset(right, bottom - cornerLength), Offset(right, bottom - radius), strokeWidth, cap = StrokeCap.Round)
+        drawLine(color, Offset(right - cornerLength, bottom), Offset(right - radius, bottom), strokeWidth, cap = StrokeCap.Round)
+
+        drawArc(
+            color = color,
+            startAngle = 90f,
+            sweepAngle = 90f,
+            useCenter = false,
+            topLeft = Offset(inset, bottom - radius * 2f),
+            size = androidx.compose.ui.geometry.Size(radius * 2f, radius * 2f),
+            style = arcStyle,
+        )
+        drawLine(color, Offset(inset, bottom - cornerLength), Offset(inset, bottom - radius), strokeWidth, cap = StrokeCap.Round)
+        drawLine(color, Offset(inset + radius, bottom), Offset(inset + cornerLength, bottom), strokeWidth, cap = StrokeCap.Round)
     }
 }
 
