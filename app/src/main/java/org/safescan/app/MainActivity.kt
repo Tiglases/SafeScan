@@ -432,27 +432,43 @@ private fun ScanPage(
             onUploadOrType = onType,
             onAbout = onAbout,
             onSettings = onSettings,
-            modifier = Modifier.align(Alignment.TopStart).padding(16.dp),
+            modifier = Modifier.align(Alignment.TopStart).padding(start = 16.dp, top = 72.dp),
         )
         Column(
             Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 24.dp, vertical = 28.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Button(
-                onClick = onUpload,
-                shape = RoundedCornerShape(10.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = frameColor,
-                    contentColor = when (frameColor) {
-                        Color.Black -> Color.White
-                        Color.White -> Color.Black
-                        else -> Color.Black
-                    },
-                ),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(Icons.Filled.Image, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text("Upload QR image", fontWeight = FontWeight.SemiBold)
+                Button(
+                    onClick = onUpload,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = frameColor,
+                        contentColor = when (frameColor) {
+                            Color.Black -> Color.White
+                            Color.White -> Color.Black
+                            else -> Color.Black
+                        },
+                    ),
+                ) {
+                    Icon(Icons.Filled.Image, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Upload QR image", fontWeight = FontWeight.SemiBold)
+                }
+                Spacer(Modifier.width(10.dp))
+                OutlinedButton(
+                    onClick = onType,
+                    modifier = Modifier.height(40.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                ) {
+                    Text("Insert link", fontWeight = FontWeight.SemiBold)
+                }
             }
             Spacer(Modifier.height(12.dp))
             Text("Align the QR code inside the frame", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
@@ -470,20 +486,13 @@ private fun QrFrame(modifier: Modifier = Modifier, color: Color) {
     Canvas(modifier) {
         val strokeWidth = 6.dp.toPx()
         val inset = strokeWidth / 2
-        val cornerLength = size.minDimension * 0.2f
-        val left = inset
-        val top = inset
-        val right = size.width - inset
-        val bottom = size.height - inset
-
-        drawLine(color, Offset(left, top + cornerLength), Offset(left, top), strokeWidth, cap = StrokeCap.Round)
-        drawLine(color, Offset(left, top), Offset(left + cornerLength, top), strokeWidth, cap = StrokeCap.Round)
-        drawLine(color, Offset(right - cornerLength, top), Offset(right, top), strokeWidth, cap = StrokeCap.Round)
-        drawLine(color, Offset(right, top), Offset(right, top + cornerLength), strokeWidth, cap = StrokeCap.Round)
-        drawLine(color, Offset(left, bottom - cornerLength), Offset(left, bottom), strokeWidth, cap = StrokeCap.Round)
-        drawLine(color, Offset(left, bottom), Offset(left + cornerLength, bottom), strokeWidth, cap = StrokeCap.Round)
-        drawLine(color, Offset(right - cornerLength, bottom), Offset(right, bottom), strokeWidth, cap = StrokeCap.Round)
-        drawLine(color, Offset(right, bottom - cornerLength), Offset(right, bottom), strokeWidth, cap = StrokeCap.Round)
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(inset, inset),
+            size = androidx.compose.ui.geometry.Size(size.width - strokeWidth, size.height - strokeWidth),
+            cornerRadius = androidx.compose.ui.geometry.CornerRadius(12.dp.toPx()),
+            style = androidx.compose.ui.graphics.drawscope.Stroke(width = strokeWidth),
+        )
     }
 }
 
