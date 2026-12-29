@@ -36,12 +36,14 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LightMode
@@ -99,11 +101,18 @@ import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.barcode.BarcodeScannerOptions
 import com.google.mlkit.vision.common.InputImage
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
 import java.io.IOException
+import java.text.DateFormat
+import java.util.Date
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -148,7 +157,7 @@ private val RiskColors = listOf(
     Color(0xFFF28A00),
     Color(0xFFD92D20),
 )
-private val RiskNames = listOf("Safe", "Likely safe", "Okay", "Likely dangerous", "Dangerous")
+private val RiskNames = listOf("Safe", "Likely safe", "Suspicious", "Likely dangerous", "Dangerous")
 private val RiskDescriptions = listOf(
     "No significant warning signs were detected.",
     "No strong warning patterns were detected. Review the address before opening it.",
@@ -157,7 +166,10 @@ private val RiskDescriptions = listOf(
     "This address has strong warning signs. Do not enter personal information.",
 )
 
-private enum class Screen { Scan, Enter, Checking, Resetting, Result, Guide, About, Settings }
+private enum class Screen { Scan, Enter, Checking, Resetting, Result, History, Guide, About, Settings }
+// Network calls cannot be interrupted, so they run here and the screen stops waiting after 10 seconds.
+private val DestinationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
 private enum class ThemeMode { Light, Dark, System }
 private enum class FrameColor { Green, White, Black }
 
@@ -178,6 +190,9 @@ private fun SafeScanApp() {
     var qrBoxEnabled by remember { mutableStateOf(prefs.getBoolean("qr_box_enabled", true)) }
     var frameColor by remember { mutableStateOf(FrameColor.valueOf(prefs.getString("qr_box_color", FrameColor.Green.name) ?: FrameColor.Green.name)) }
     var openSafeLinksAutomatically by remember { mutableStateOf(prefs.getBoolean("open_safe_links_automatically", false)) }
+    var checkDestinations by remember { mutableStateOf(prefs.getBoolean("check_destinations", true)) }
+    val history = remember { ScanHistory(File(context.filesDir, "scan_history.csv")) }
+    var historyRecords by remember { mutableStateOf(emptyList<ScanRecord>()) }
     val isDark = themeMode == ThemeMode.Dark || themeMode == ThemeMode.System && systemDark
     val palette = if (isDark) DarkPalette else LightPalette
     val offlineAssessment = remember { OfflineAssessment(context.applicationContext) }
@@ -200,7 +215,6 @@ private fun SafeScanApp() {
     }
 
     fun openUrl(url: String) {
-        if (!openSafeLinksAutomatically) return
         runCatching {
             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
         }.onFailure {
@@ -208,10 +222,34 @@ private fun SafeScanApp() {
         }
     }
 
-    fun checkCode(raw: String) {
-        val match = Regex("https?://[^\\s,;\\\"<>]+", RegexOption.IGNORE_CASE).find(raw.trim())
-        val candidate = match?.value?.trimEnd('.', ',', ';', ')', ']', '}')
-        if (candidate.isNullOrBlank()) {
+    suspend fun assessLink(url: String): Assessment {
+        val result = withContext(Dispatchers.Default) { offlineAssessment.assess(url) }
+        val checked = when {
+            !checkDestinations -> result.copy(destinationReasons = listOf("Destination check is switched off in Settings."))
+            result.levelIndex == 4 -> result.copy(destinationReasons = listOf("Destination not opened because the address is already Dangerous."))
+            else -> {
+                val visit = DestinationScope.async { checkDestination(url) }
+                val destination = withTimeoutOrNull(10_000) { visit.await() }
+                    ?: DestinationResult(false, url, 0, 0, listOf("Destination not checked: the site took too long to respond."))
+                withContext(Dispatchers.Default) { offlineAssessment.withDestination(result, destination) }
+            }
+        }
+        withContext(Dispatchers.IO) {
+            runCatching { history.add(ScanRecord(System.currentTimeMillis(), checked.levelIndex, checked.score, url)) }
+        }
+        return checked
+    }
+
+    fun openHistory() {
+        scope.launch {
+            historyRecords = withContext(Dispatchers.IO) { runCatching { history.load() }.getOrDefault(emptyList()) }
+            screen = Screen.History
+        }
+    }
+
+    fun checkCode(raw: String, typed: Boolean = false) {
+        val candidate = extractWebUrl(raw, allowBareDomain = typed)
+        if (candidate == null) {
             error = "No complete web link was found in that code."
             screen = Screen.Enter
             return
@@ -223,12 +261,12 @@ private fun SafeScanApp() {
         val requestId = assessmentRequestId
         screen = Screen.Checking
         scope.launch {
-            runCatching { withContext(Dispatchers.Default) { offlineAssessment.assess(candidate) } }
+            runCatching { assessLink(candidate) }
                 .onSuccess {
                     if (assessmentRequestId == requestId) {
                         assessment = it
                         screen = Screen.Result
-                        if (openSafeLinksAutomatically && it.levelIndex < 2) {
+                        if (openSafeLinksAutomatically && it.levelIndex == 0) {
                             openUrl(it.url)
                         }
                     }
@@ -296,6 +334,7 @@ private fun SafeScanApp() {
 
     LaunchedEffect(Unit) {
         if (!cameraGranted) cameraPermission.launch(Manifest.permission.CAMERA)
+        withContext(Dispatchers.Default) { runCatching { offlineAssessment.warmUp() } }
     }
 
     BackHandler(enabled = screen != Screen.Scan) {
@@ -328,6 +367,8 @@ private fun SafeScanApp() {
         ) { padding ->
             Surface(Modifier.fillMaxSize().padding(padding), color = palette.background) {
                 AnimatedContent(targetState = screen, label = "safe-scan-screen") { activeScreen ->
+                    // The camera fills the whole screen; every other page stays below the status bar.
+                    Box(if (activeScreen == Screen.Scan) Modifier else Modifier.statusBarsPadding()) {
                     when (activeScreen) {
                         Screen.Scan -> ScanPage(
                             cameraGranted = cameraGranted,
@@ -337,6 +378,7 @@ private fun SafeScanApp() {
                             onCameraCodeLost = { lastCameraPayload = null },
                             onUpload = { imagePicker.launch("image/*") },
                             onType = { screen = Screen.Enter; error = null },
+                            onHistory = ::openHistory,
                             onGuide = { screen = Screen.Guide; error = null },
                             onAbout = { screen = Screen.About },
                             onSettings = { screen = Screen.Settings },
@@ -352,7 +394,7 @@ private fun SafeScanApp() {
                             error = error,
                             onValueChange = { codeText = it; error = null },
                             onUpload = { imagePicker.launch("image/*") },
-                            onCheck = { checkCode(codeText) },
+                            onCheck = { checkCode(codeText, typed = true) },
                             onBack = { screen = Screen.Scan; error = null },
                         )
                         Screen.Checking -> CheckingPage(currentUrl)
@@ -364,6 +406,17 @@ private fun SafeScanApp() {
                                 onScanAnother = ::resetForScan,
                             )
                         } ?: CheckingPage(currentUrl)
+                        Screen.History -> HistoryPage(
+                            records = historyRecords,
+                            onCheckAgain = { checkCode(it) },
+                            onClear = {
+                                scope.launch {
+                                    withContext(Dispatchers.IO) { history.clear() }
+                                    historyRecords = emptyList()
+                                }
+                            },
+                            onBack = { screen = Screen.Scan },
+                        )
                         Screen.Guide -> GuidePage(onBack = { screen = Screen.Scan })
                         Screen.About -> AboutPage(onBack = { screen = Screen.Scan })
                         Screen.Settings -> SettingsPage(
@@ -388,8 +441,14 @@ private fun SafeScanApp() {
                                 openSafeLinksAutomatically = it
                                 prefs.edit().putBoolean("open_safe_links_automatically", it).apply()
                             },
+                            checkDestinations = checkDestinations,
+                            onCheckDestinationsChange = {
+                                checkDestinations = it
+                                prefs.edit().putBoolean("check_destinations", it).apply()
+                            },
                             onBack = { screen = Screen.Scan },
                         )
+                    }
                     }
                 }
             }
@@ -407,6 +466,7 @@ private fun ScanPage(
     onCameraCodeLost: () -> Unit,
     onUpload: () -> Unit,
     onType: () -> Unit,
+    onHistory: () -> Unit,
     onGuide: () -> Unit,
     onAbout: () -> Unit,
     onSettings: () -> Unit,
@@ -430,6 +490,7 @@ private fun ScanPage(
             }
         }
         CameraMenu(
+            onHistory = onHistory,
             onGuide = onGuide,
             onUploadOrType = onType,
             onAbout = onAbout,
@@ -553,6 +614,7 @@ private fun QrFrame(modifier: Modifier = Modifier, color: Color) {
 
 @Composable
 private fun CameraMenu(
+    onHistory: () -> Unit,
     onGuide: () -> Unit,
     onUploadOrType: () -> Unit,
     onAbout: () -> Unit,
@@ -567,6 +629,11 @@ private fun CameraMenu(
             }
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            DropdownMenuItem(
+                text = { Text("Scan history") },
+                leadingIcon = { Icon(Icons.Filled.History, contentDescription = null) },
+                onClick = { expanded = false; onHistory() },
+            )
             DropdownMenuItem(
                 text = { Text("Guide") },
                 leadingIcon = { Icon(Icons.Filled.Shield, contentDescription = null) },
@@ -598,13 +665,15 @@ private fun SettingsPage(
     qrBoxEnabled: Boolean,
     frameColor: FrameColor,
     openSafeLinksAutomatically: Boolean,
+    checkDestinations: Boolean,
     onThemeModeChange: (ThemeMode) -> Unit,
     onQrBoxEnabledChange: (Boolean) -> Unit,
     onFrameColorChange: (FrameColor) -> Unit,
     onOpenSafeLinksAutomaticallyChange: (Boolean) -> Unit,
+    onCheckDestinationsChange: (Boolean) -> Unit,
     onBack: () -> Unit,
 ) {
-    Column(Modifier.fillMaxSize().padding(horizontal = 22.dp, vertical = 18.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp, vertical = 18.dp)) {
         TextButton(onClick = onBack, contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
             Text("‹  Camera", color = Green)
         }
@@ -680,6 +749,23 @@ private fun SettingsPage(
         androidx.compose.material3.HorizontalDivider(color = LocalSafeScanPalette.current.divider)
         Spacer(Modifier.height(24.dp))
 
+        Text("Link checking", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Muted)
+        Spacer(Modifier.height(10.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("Check link destination", color = Ink, modifier = Modifier.weight(1f))
+            Switch(checked = checkDestinations, onCheckedChange = onCheckDestinationsChange)
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "Uses the internet to follow redirects and look for password forms. The website can see that someone checked the link. Switch it off to check the address on your phone only.",
+            color = Muted,
+            fontSize = 13.sp,
+        )
+
+        Spacer(Modifier.height(28.dp))
+        androidx.compose.material3.HorizontalDivider(color = LocalSafeScanPalette.current.divider)
+        Spacer(Modifier.height(24.dp))
+
         Text("Link opening", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Muted)
         Spacer(Modifier.height(10.dp))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -690,7 +776,7 @@ private fun SettingsPage(
             )
         }
         Spacer(Modifier.height(6.dp))
-        Text("Only Safe and Likely safe results will open in your browser.", color = Muted, fontSize = 13.sp)
+        Text("Only Safe results will open in your browser.", color = Muted, fontSize = 13.sp)
     }
 }
 
@@ -729,7 +815,7 @@ private fun EnterPage(
         OutlinedTextField(
             value = value,
             onValueChange = onValueChange,
-            placeholder = { Text("https://… or WiFi code…", color = Muted) },
+            placeholder = { Text("https://…", color = Muted) },
             modifier = Modifier.fillMaxWidth().height(112.dp),
             shape = RoundedCornerShape(12.dp),
             minLines = 3,
@@ -803,16 +889,26 @@ private fun ResultPage(result: Assessment, onProceed: () -> Unit, onScanAnother:
         Spacer(Modifier.height(5.dp))
         Text(RiskDescriptions[result.levelIndex], color = Muted, fontSize = 14.sp)
         Spacer(Modifier.height(14.dp))
-        UrlStrip(result.url)
+        UrlStrip(result.url, maxLines = 4)
+        if (result.finalUrl != result.url) {
+            Spacer(Modifier.height(8.dp))
+            Text("Leads to", color = Muted, fontSize = 12.sp)
+            Spacer(Modifier.height(4.dp))
+            UrlStrip(result.finalUrl, maxLines = 2)
+        }
         Spacer(Modifier.height(20.dp))
         Text("WHY", fontSize = 11.sp, color = Muted, fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp)
         Spacer(Modifier.height(5.dp))
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-            result.reasons.forEachIndexed { index, reason ->
-                ReasonRow(reason, if (index < result.reasons.size - 2 && result.heuristicScore > 0) color else Muted)
-            }
+            ReasonGroup("Address check", result.heuristicReasons, if (result.heuristicScore > 0) color else Muted)
+            ReasonGroup(
+                "Machine learning (Random Forest)",
+                listOf("${(result.modelScore * 100).toInt()}% similar to malicious links it learned from"),
+                if (result.modelScore >= 0.5) color else Muted,
+            )
+            ReasonGroup("Destination check", result.destinationReasons, Muted)
             Spacer(Modifier.height(8.dp))
-            Text("Offline score: ${result.score}/100", color = Muted, fontSize = 12.sp)
+            Text("Risk score: ${result.score}/100. A low score is not a guarantee.", color = Muted, fontSize = 12.sp)
         }
         if (result.levelIndex < 2) {
             Button(
@@ -826,26 +922,34 @@ private fun ResultPage(result: Assessment, onProceed: () -> Unit, onScanAnother:
                 Text("Open link", fontWeight = FontWeight.Bold)
             }
             Spacer(Modifier.height(8.dp))
-        } else if (result.levelIndex >= 2) {
+            OutlinedButton(
+                onClick = onScanAnother,
+                modifier = Modifier.fillMaxWidth().height(48.dp),
+                shape = RoundedCornerShape(11.dp),
+                border = BorderStroke(0.dp, Paper),
+                colors = ButtonDefaults.outlinedButtonColors(containerColor = Paper, contentColor = Ink),
+            ) { Text("Scan another", fontWeight = FontWeight.SemiBold) }
+        } else {
+            // For risky links the safe choice is the strong button.
             Button(
-                onClick = onProceed,
+                onClick = onScanAnother,
                 modifier = Modifier.fillMaxWidth().height(50.dp),
                 shape = RoundedCornerShape(11.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = color),
+                colors = ButtonDefaults.buttonColors(containerColor = Green),
+            ) { Text("Cancel", fontWeight = FontWeight.Bold) }
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = onProceed,
+                modifier = Modifier.fillMaxWidth().height(48.dp),
+                shape = RoundedCornerShape(11.dp),
+                border = BorderStroke(1.dp, color),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = color),
             ) {
                 Icon(Icons.Filled.OpenInNew, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
-                Text("Proceed anyway", fontWeight = FontWeight.Bold)
+                Text("Open anyway", fontWeight = FontWeight.SemiBold)
             }
-            Spacer(Modifier.height(8.dp))
         }
-        OutlinedButton(
-            onClick = onScanAnother,
-            modifier = Modifier.fillMaxWidth().height(48.dp),
-            shape = RoundedCornerShape(11.dp),
-            border = BorderStroke(0.dp, Paper),
-            colors = ButtonDefaults.outlinedButtonColors(containerColor = Paper, contentColor = Ink),
-        ) { Text("Scan another", fontWeight = FontWeight.SemiBold) }
     }
 }
 
@@ -891,6 +995,7 @@ private fun GuidePage(onBack: () -> Unit) {
             "Bare number addresses instead of names",
             "Look-alike letters and hidden @ tricks",
             "Suspicious URL patterns learned from QR examples",
+            "Redirects, password forms and file downloads",
         ).forEach { label ->
             Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Filled.Warning, contentDescription = null, tint = Muted, modifier = Modifier.size(16.dp))
@@ -899,7 +1004,7 @@ private fun GuidePage(onBack: () -> Unit) {
             }
         }
         Spacer(Modifier.height(18.dp))
-        Text("Checks run offline. SafeScan does not load the destination page during a scan.", color = Muted, fontSize = 12.sp)
+        Text("The address is checked on your phone. When the destination check is on, SafeScan also follows the link to look for warning signs, but it never runs the page.", color = Muted, fontSize = 12.sp)
     }
 }
 
@@ -913,7 +1018,7 @@ private fun AboutPage(onBack: () -> Unit) {
         Text("About SafeScan", fontSize = 25.sp, fontWeight = FontWeight.Bold, color = Ink)
         Spacer(Modifier.height(14.dp))
         Text(
-            "SafeScan is an offline QR-link safety checker created by Mohamad Izzuddin bin Zainuddin, a final-year Cyber Security student at the Faculty of Artificial Intelligence and Informatics (FAIX), Universiti Teknikal Malaysia Melaka (UTeM).",
+            "SafeScan is a QR-link safety checker created by Mohamad Izzuddin bin Zainuddin, a final-year Cyber Security student at the Faculty of Artificial Intelligence and Cyber Security (FAIX), Universiti Teknikal Malaysia Melaka (UTeM).",
             color = Ink,
             fontSize = 15.sp,
         )
@@ -924,7 +1029,7 @@ private fun AboutPage(onBack: () -> Unit) {
             fontSize = 14.sp,
         )
         Spacer(Modifier.height(18.dp))
-        Text("Checks run on your device. SafeScan does not load the destination page during a scan.", color = Muted, fontSize = 12.sp)
+        Text("The address is checked on your phone. The destination check uses the internet and can be switched off in Settings. Scan history stays on your phone.", color = Muted, fontSize = 12.sp)
     }
 }
 
@@ -950,16 +1055,67 @@ private fun RiskMeter(levelIndex: Int, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun UrlStrip(url: String) {
+private fun UrlStrip(url: String, maxLines: Int = 1) {
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Paper).padding(horizontal = 11.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(Icons.Filled.QrCodeScanner, contentDescription = null, tint = Muted, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(8.dp))
-        Text(url, color = Ink, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        Text(url, color = Ink, fontSize = 12.sp, maxLines = maxLines, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
         Spacer(Modifier.width(8.dp))
         Text("LINK", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+private fun ReasonGroup(title: String, reasons: List<String>, color: Color) {
+    if (reasons.isEmpty()) return
+    Text(title, color = Muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 10.dp))
+    reasons.forEach { ReasonRow(it, color) }
+}
+
+@Composable
+private fun HistoryPage(
+    records: List<ScanRecord>,
+    onCheckAgain: (String) -> Unit,
+    onClear: () -> Unit,
+    onBack: () -> Unit,
+) {
+    val dates = remember { DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT) }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp, vertical = 18.dp)) {
+        TextButton(onClick = onBack, contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
+            Text("‹  Camera", color = Green)
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("Scan history", fontSize = 25.sp, fontWeight = FontWeight.Bold, color = Ink, modifier = Modifier.weight(1f))
+            if (records.isNotEmpty()) TextButton(onClick = onClear) { Text("Clear all", color = RiskColors[4]) }
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            if (records.isEmpty()) "No links checked yet." else "Tap a link to check it again. The newest 100 are kept on this phone.",
+            color = Muted,
+            fontSize = 13.sp,
+        )
+        Spacer(Modifier.height(10.dp))
+        records.forEach { record ->
+            Surface(onClick = { onCheckAgain(record.url) }, color = Color.Transparent, modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(vertical = 10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "${RiskNames[record.levelIndex]} (${record.score}/100)",
+                            color = RiskColors[record.levelIndex],
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(dates.format(Date(record.time)), color = Muted, fontSize = 12.sp)
+                    }
+                    Text(record.url, color = Ink, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            androidx.compose.material3.HorizontalDivider(color = LocalSafeScanPalette.current.divider)
+        }
     }
 }
 

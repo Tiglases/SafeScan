@@ -1,6 +1,6 @@
 # SafeScan Android App
 
-SafeScan is a native Android app that scans QR codes, extracts a URL, runs the existing Random Forest model on-device, applies local Engine 2-style URL heuristics, and presents a five-level warning. Scanning and assessment do not require a backend or internet connection. The app does not fetch destination page content; opening a link is handed off to the device browser.
+SafeScan is a native Android app that scans QR codes, extracts a URL, runs the existing Random Forest model on-device, applies local Engine 2-style URL heuristics, and presents a five-level warning. The rules and the Random Forest run on the phone and need no backend or internet. An optional destination check (on by default, Settings > Link checking) uses the internet to follow redirects and look for warning signs. It never runs the page. Opening a link is handed off to the device browser.
 
 ## Build and install
 
@@ -39,11 +39,11 @@ Install on a connected device or emulator:
 .\gradlew.bat installDebug
 ```
 
-The home screen opens directly to the live camera, and QR detection starts automatically inside the on-screen frame. Android camera permission is requested before the live preview is shown. The top-left menu contains the guide, image upload or manual link entry, About SafeScan, and Settings. The QR detector model is packaged with the app for offline scanning.
+The home screen opens directly to the live camera, and QR detection starts automatically inside the on-screen frame. Android camera permission is requested before the live preview is shown. The top-left menu contains the scan history, guide, image upload or manual link entry, About SafeScan, and Settings. The QR detector model is packaged with the app for offline scanning.
 
 ## Appearance and camera settings
 
-Settings provides Light, Dark, and device-following appearance modes. Theme choice is stored on the device. The QR camera box can be switched off, and its frame can be Green, White, or Black. Safe and Likely safe links can optionally open in the browser automatically. The launcher and Android 12 splash icon use the full-size neon QR security artwork.
+Settings provides Light, Dark, and device-following appearance modes. Theme choice is stored on the device. The QR camera box can be switched off, and its frame can be Green, White, or Black. Safe links can optionally open in the browser automatically (off by default). The launcher and Android 12 splash icon use the full-size neon QR security artwork.
 
 ## Offline model updates
 
@@ -60,11 +60,36 @@ The generated asset is `app/src/main/assets/dataset_model.json.gz`. For a custom
 
 ## Scoring and navigation
 
-Android assessment checks both URL patterns and the packaged Random Forest on every link. With no heuristic warning, the score uses 80% heuristics and 20% Forest. With a heuristic warning, the score uses 50% heuristics and 50% Forest and never falls below the heuristic score. Dangerous starts at 70, Likely dangerous at 60, Okay at 35, and Likely safe at 15. The five labels indicate increasing concern, not guaranteed classifications. A clean-looking URL can still be malicious, and SafeScan does not fetch page content or verify site reputation. The Python CLI may differ because Engine 3 can run destination checks when networking is available.
+Every link goes through three checks:
 
-Levels are Safe, Likely safe, Okay, Likely dangerous, and Dangerous, with green, light green, amber, orange, and red styling. SafeScan opens a Safe URL in the external browser after showing the result briefly. Likely safe returns to scanning; Okay and higher show a red/orange Proceed anyway action. User-initiated link opening occurs outside SafeScan.
+1. **Address rules** give 0-100 points, for example for a shortened link, an IP address or a suspicious keyword.
+2. **Random Forest** gives the chance (0-100%) that the address looks like a malicious one.
+3. **Destination check** gives 0-100 points for redirects, a different final site, errors, password forms, iframes and downloads. It is skipped when it is switched off, when there is no internet, or when the address is already Dangerous.
 
-Model scores are not calibrated probabilities or guarantees. Clean-looking links still receive a Forest check, but its contribution is limited to reduce false positives, including the known YouTube Music case. This can miss deceptive links that look ordinary, so use the result as a warning aid rather than proof of safety. The command `.\run.bat e2` runs heuristics only, not the Random Forest. Use the project validator and independent test data before treating results as security decisions.
+```text
+URL score   = 100 x (1 - (1 - rules/100) x (1 - 0.55 x forest))
+final score = the higher of: URL score, or 75% URL score + 25% destination
+```
+
+Rules and Forest add risk on top of each other, so neither can hide a warning. The Forest alone can reach 55 (Suspicious); higher levels also need a rule or destination warning. If a link redirects to another website, that address is checked too and the higher URL score is used.
+
+| Level | Score |
+|---|---|
+| Safe | 0-14 |
+| Likely safe | 15-34 |
+| Suspicious | 35-59 |
+| Likely dangerous | 60-69 |
+| Dangerous | 70-100 |
+
+Safe and Likely safe show **Open link**. Suspicious and higher show **Cancel** and **Open anyway**. The Python Engine 3 uses the same formula.
+
+Before the Forest check, the address is cleaned with the same rule used in training (`url_normalizer.py`): `http(s)://www.` is removed, only the first 34 characters are kept, and a country ending is made general (`.com.my` becomes `.com`). The rules still check the full address.
+
+The destination check refuses private and local network addresses, follows at most 5 redirects and reads at most 100 KB. The website can see that someone contacted it.
+
+The newest 100 results are saved in a private CSV file on the phone (`scan_history.csv`) and can be cleared from the Scan history page.
+
+Scores are a warning aid, not proof that a link is safe. The command `.\run.bat e2` runs the address rules only.
 
 ## Data flow
 
@@ -74,14 +99,17 @@ flowchart TD
     B --> C[QR payload text]
     C --> D[Extract HTTP or HTTPS URL]
     D --> E[Local Engine 2 heuristic rules]
-    D --> F[Character n-gram TF-IDF plus numeric features]
+    D --> N1[Clean the address the same way as in training]
+    N1 --> F[Character n-gram TF-IDF plus numeric features]
     F --> G[Packaged 100-tree Random Forest]
     G --> H[Malicious-pattern score]
-    E --> I[Offline Engine 3 composition]
+    E --> I[URL score]
     H --> I
-    I --> J[Five-level result]
-    J --> K[Safe opens browser automatically]
-    J --> L[Higher risk requires Proceed anyway]
+    I --> X[Destination and redirect check, if switched on]
+    X --> J[Five-level result and reasons]
+    J --> Y[Scan history on the phone]
+    J --> K[Safe or Likely safe shows Open link]
+    J --> L[Higher risk shows Cancel or Open anyway]
 
     M[Benign and malicious QR image folders] --> N[Python offline dataset trainer]
     N --> O[Persistent cumulative URL labels]

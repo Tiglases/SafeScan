@@ -1,47 +1,90 @@
 package org.safescan.app
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OfflineAssessmentTest {
     @Test
-    fun cleanLookingUrlKeepsForestOnlyAtTwentyPercent() {
+    fun modelAloneCanWarnAboutACleanLookingUrl() {
         val score = offlineRiskScore(heuristicScore = 0, maliciousProbability = 1.0)
 
-        assertEquals(20, score)
-        assertEquals(1, offlineRiskLevelIndex(score))
-    }
-
-    @Test
-    fun cleanLookingUrlCanBeSafeWhenForestHasNoMaliciousVotes() {
-        val score = offlineRiskScore(heuristicScore = 0, maliciousProbability = 0.0)
-
-        assertEquals(0, score)
-        assertEquals(0, offlineRiskLevelIndex(score))
-    }
-
-    @Test
-    fun suspiciousUrlUsesBalancedBlend() {
-        val score = offlineRiskScore(heuristicScore = 15, maliciousProbability = 1.0)
-
-        assertEquals(57, score)
+        assertEquals(55, score)
         assertEquals(2, offlineRiskLevelIndex(score))
     }
 
     @Test
-    fun suspiciousUrlCanBeLikelyDangerousOrDangerous() {
-        val likelyDangerous = offlineRiskScore(heuristicScore = 60, maliciousProbability = 0.0)
-        val dangerous = offlineRiskScore(heuristicScore = 60, maliciousProbability = 1.0)
-
-        assertEquals(3, offlineRiskLevelIndex(likelyDangerous))
-        assertEquals(4, offlineRiskLevelIndex(dangerous))
+    fun cleanLookingUrlIsSafeWhenBothEnginesAgree() {
+        assertEquals(0, offlineRiskScore(heuristicScore = 0, maliciousProbability = 0.0))
+        assertEquals(0, offlineRiskLevelIndex(offlineRiskScore(0, 0.24)))
     }
 
     @Test
-    fun forestCannotReduceAnExistingHeuristicScore() {
-        val score = offlineRiskScore(heuristicScore = 40, maliciousProbability = 0.0)
+    fun rulesAndModelAddRiskTogether() {
+        assertEquals(40, offlineRiskScore(heuristicScore = 40, maliciousProbability = 0.0))
+        assertEquals(3, offlineRiskLevelIndex(offlineRiskScore(heuristicScore = 15, maliciousProbability = 1.0)))
+        assertEquals(4, offlineRiskLevelIndex(offlineRiskScore(heuristicScore = 35, maliciousProbability = 1.0)))
+        (0..100).forEach { assertEquals(it, offlineRiskScore(heuristicScore = it, maliciousProbability = 0.0)) }
+        assertEquals(100, offlineRiskScore(heuristicScore = 100, maliciousProbability = 1.0))
+    }
 
-        assertEquals(40, score)
-        assertEquals(2, offlineRiskLevelIndex(score))
+    @Test
+    fun levelsChangeAtTheDocumentedScores() {
+        val expected = mapOf(0 to 0, 14 to 0, 15 to 1, 34 to 1, 35 to 2, 59 to 2, 60 to 3, 69 to 3, 70 to 4, 100 to 4)
+        expected.forEach { (score, level) -> assertEquals("score $score", level, offlineRiskLevelIndex(score)) }
+    }
+
+    @Test
+    fun destinationCanRaiseButNeverLowerTheScore() {
+        assertEquals(50, scoreWithDestination(urlScore = 50, destinationScore = 0))
+        assertEquals(21, scoreWithDestination(urlScore = 10, destinationScore = 55))
+        assertEquals(52, scoreWithDestination(urlScore = 40, destinationScore = 90))
+    }
+
+    @Test
+    fun modelInputIgnoresSchemeWwwAndCutOff() {
+        val expected = "http://example.com/"
+        listOf("https://www.example.com", "http://example.com/", "HTTPS://WWW.example.com/", "https://example.com/...").forEach {
+            assertEquals(expected, normalizeForModel(it, 34))
+        }
+        assertEquals("http://" + "a".repeat(34), normalizeForModel("https://www." + "a".repeat(80), 34))
+        assertEquals("http://a.com?q=1", normalizeForModel("https://a.com?q=1", 34))
+    }
+
+    @Test
+    fun modelInputHidesTheCountryEnding() {
+        assertEquals("http://maybank2u.com/", normalizeForModel("https://www.maybank2u.com.my/", 34))
+        assertEquals("http://utem.edu/", normalizeForModel("https://www.utem.edu.my", 34))
+        assertEquals("http://foo.com:80/a", normalizeForModel("http://foo.ru:80/a", 34))
+        assertEquals("http://bit.ly/3ab", normalizeForModel("https://bit.ly/3ab", 34))
+        assertEquals("http://1.2.3.4/x", normalizeForModel("http://1.2.3.4/x", 34))
+    }
+
+    @Test
+    fun linksAreFoundInQrTextAndTypedText() {
+        assertEquals("https://example.com/PATH", extractWebUrl("HTTPS://EXAMPLE.COM/PATH"))
+        assertEquals("https://example.com/a", extractWebUrl("Pay here: https://example.com/a."))
+        assertEquals("https://maybank2u.com.my", extractWebUrl(" maybank2u.com.my ", allowBareDomain = true))
+        assertNull(extractWebUrl("maybank2u.com.my"))
+        assertNull(extractWebUrl("WIFI:S:Home;T:WPA;P:secret;;"))
+        assertNull(extractWebUrl("hello world", allowBareDomain = true))
+        assertNull(extractWebUrl("https://"))
+    }
+
+    @Test
+    fun shortenerDomainDoesNotMatchInsideOtherHosts() {
+        listOf("microsoft.com", "www.reddit.com", "www.pinterest.com", "t.co.example.com").forEach { host ->
+            assertFalse(host, hostMatchesDomain(host, "t.co"))
+        }
+    }
+
+    @Test
+    fun listedDomainsAndTheirSubdomainsStillMatch() {
+        assertTrue(hostMatchesDomain("t.co", "t.co"))
+        assertTrue(hostMatchesDomain("bit.ly:443", "bit.ly"))
+        assertTrue(hostMatchesDomain("user@bit.ly", "bit.ly"))
+        assertTrue(hostMatchesDomain("sites-fb-ads-2018.000webhostapp.com", "000webhostapp.com"))
     }
 }
