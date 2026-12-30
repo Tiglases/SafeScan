@@ -11,18 +11,15 @@ internal const val MODEL_WEIGHT = 0.55
 
 /**
  * Combines both engines. Each one adds risk on top of the other, so neither can hide a warning.
+ * The model only adds risk above 50%, when it leans towards malicious; an unsure model adds nothing.
  * The model alone can reach Suspicious (55); higher levels also need a rule warning.
  */
 internal fun offlineRiskScore(heuristicScore: Int, maliciousProbability: Double): Int {
     val rules = heuristicScore.coerceIn(0, 100) / 100.0
-    val model = MODEL_WEIGHT * maliciousProbability.coerceIn(0.0, 1.0)
+    val model = MODEL_WEIGHT * ((maliciousProbability - 0.5) / 0.5).coerceIn(0.0, 1.0)
     // The tiny addition stops 34.9999999 from being cut to 34 instead of 35.
     return (100.0 * (1.0 - (1.0 - rules) * (1.0 - model)) + 1e-6).toInt()
 }
-
-/** Destination behaviour counts for 25% and can only raise the score. */
-internal fun scoreWithDestination(urlScore: Int, destinationScore: Int): Int =
-    maxOf(urlScore.toDouble(), 0.75 * urlScore + 0.25 * destinationScore).toInt()
 
 internal fun offlineRiskLevelIndex(score: Int): Int = when {
     score >= 70 -> 4
@@ -98,8 +95,6 @@ internal data class Assessment(
     val modelScore: Double,
     val heuristicScore: Int,
     val heuristicReasons: List<String>,
-    val destinationReasons: List<String> = emptyList(),
-    val finalUrl: String = url,
 )
 
 private val LevelNames = listOf("Safe", "Likely safe", "Suspicious", "Likely dangerous", "Dangerous")
@@ -125,26 +120,6 @@ internal class OfflineAssessment(context: Context) {
     /** Loads the model early so the first scan is not slow. */
     fun warmUp() {
         forest
-    }
-
-    /** Adds what was found at the destination. A redirect to another site is assessed as well. */
-    fun withDestination(result: Assessment, destination: DestinationResult): Assessment {
-        if (!destination.available) return result.copy(destinationReasons = destination.reasons)
-        val reasons = destination.reasons.toMutableList()
-        var urlScore = result.score
-        if (!sameSite(Uri.parse(result.url).host.orEmpty(), Uri.parse(destination.finalUrl).host.orEmpty())) {
-            val final = assess(destination.finalUrl.substringBefore('?').substringBefore('#'))
-            if (final.score > urlScore) {
-                urlScore = final.score
-                reasons += "The final address has a higher risk score (${final.score}) than the scanned link"
-            }
-        }
-        val score = scoreWithDestination(urlScore, destination.score)
-        val levelIndex = offlineRiskLevelIndex(score)
-        return result.copy(
-            score = score, levelIndex = levelIndex, level = LevelNames[levelIndex],
-            destinationReasons = reasons, finalUrl = destination.finalUrl,
-        )
     }
 
     private fun analyzeHeuristics(url: String): Pair<Int, List<String>> {

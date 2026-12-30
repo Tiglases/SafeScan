@@ -18,7 +18,8 @@ class OfflineAssessmentTest {
     @Test
     fun cleanLookingUrlIsSafeWhenBothEnginesAgree() {
         assertEquals(0, offlineRiskScore(heuristicScore = 0, maliciousProbability = 0.0))
-        assertEquals(0, offlineRiskLevelIndex(offlineRiskScore(0, 0.24)))
+        assertEquals(0, offlineRiskScore(heuristicScore = 0, maliciousProbability = 0.5))
+        assertEquals(0, offlineRiskLevelIndex(offlineRiskScore(0, 0.6)))
     }
 
     @Test
@@ -36,11 +37,14 @@ class OfflineAssessmentTest {
         expected.forEach { (score, level) -> assertEquals("score $score", level, offlineRiskLevelIndex(score)) }
     }
 
+    /** The five demo QR images: rule score, Random Forest result and the expected level. */
     @Test
-    fun destinationCanRaiseButNeverLowerTheScore() {
-        assertEquals(50, scoreWithDestination(urlScore = 50, destinationScore = 0))
-        assertEquals(21, scoreWithDestination(urlScore = 10, destinationScore = 55))
-        assertEquals(52, scoreWithDestination(urlScore = 40, destinationScore = 90))
+    fun demoSamplesKeepTheirFiveLevels() {
+        assertEquals(0, offlineRiskLevelIndex(offlineRiskScore(0, 0.53)))
+        assertEquals(1, offlineRiskLevelIndex(offlineRiskScore(20, 0.64)))
+        assertEquals(2, offlineRiskLevelIndex(offlineRiskScore(10, 0.87)))
+        assertEquals(3, offlineRiskLevelIndex(offlineRiskScore(35, 0.95)))
+        assertEquals(4, offlineRiskLevelIndex(offlineRiskScore(40, 0.97)))
     }
 
     @Test

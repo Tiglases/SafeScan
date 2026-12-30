@@ -101,14 +101,10 @@ import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.barcode.BarcodeScannerOptions
 import com.google.mlkit.vision.common.InputImage
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.IOException
 import java.text.DateFormat
@@ -167,9 +163,6 @@ private val RiskDescriptions = listOf(
 )
 
 private enum class Screen { Scan, Enter, Checking, Resetting, Result, History, Guide, About, Settings }
-// Network calls cannot be interrupted, so they run here and the screen stops waiting after 10 seconds.
-private val DestinationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-
 private enum class ThemeMode { Light, Dark, System }
 private enum class FrameColor { Green, White, Black }
 
@@ -190,7 +183,6 @@ private fun SafeScanApp() {
     var qrBoxEnabled by remember { mutableStateOf(prefs.getBoolean("qr_box_enabled", true)) }
     var frameColor by remember { mutableStateOf(FrameColor.valueOf(prefs.getString("qr_box_color", FrameColor.Green.name) ?: FrameColor.Green.name)) }
     var openSafeLinksAutomatically by remember { mutableStateOf(prefs.getBoolean("open_safe_links_automatically", false)) }
-    var checkDestinations by remember { mutableStateOf(prefs.getBoolean("check_destinations", true)) }
     val history = remember { ScanHistory(File(context.filesDir, "scan_history.csv")) }
     var historyRecords by remember { mutableStateOf(emptyList<ScanRecord>()) }
     val isDark = themeMode == ThemeMode.Dark || themeMode == ThemeMode.System && systemDark
@@ -224,20 +216,10 @@ private fun SafeScanApp() {
 
     suspend fun assessLink(url: String): Assessment {
         val result = withContext(Dispatchers.Default) { offlineAssessment.assess(url) }
-        val checked = when {
-            !checkDestinations -> result.copy(destinationReasons = listOf("Destination check is switched off in Settings."))
-            result.levelIndex == 4 -> result.copy(destinationReasons = listOf("Destination not opened because the address is already Dangerous."))
-            else -> {
-                val visit = DestinationScope.async { checkDestination(url) }
-                val destination = withTimeoutOrNull(10_000) { visit.await() }
-                    ?: DestinationResult(false, url, 0, 0, listOf("Destination not checked: the site took too long to respond."))
-                withContext(Dispatchers.Default) { offlineAssessment.withDestination(result, destination) }
-            }
-        }
         withContext(Dispatchers.IO) {
-            runCatching { history.add(ScanRecord(System.currentTimeMillis(), checked.levelIndex, checked.score, url)) }
+            runCatching { history.add(ScanRecord(System.currentTimeMillis(), result.levelIndex, result.score, url)) }
         }
-        return checked
+        return result
     }
 
     fun openHistory() {
@@ -440,11 +422,6 @@ private fun SafeScanApp() {
                             onOpenSafeLinksAutomaticallyChange = {
                                 openSafeLinksAutomatically = it
                                 prefs.edit().putBoolean("open_safe_links_automatically", it).apply()
-                            },
-                            checkDestinations = checkDestinations,
-                            onCheckDestinationsChange = {
-                                checkDestinations = it
-                                prefs.edit().putBoolean("check_destinations", it).apply()
                             },
                             onBack = { screen = Screen.Scan },
                         )
@@ -665,12 +642,10 @@ private fun SettingsPage(
     qrBoxEnabled: Boolean,
     frameColor: FrameColor,
     openSafeLinksAutomatically: Boolean,
-    checkDestinations: Boolean,
     onThemeModeChange: (ThemeMode) -> Unit,
     onQrBoxEnabledChange: (Boolean) -> Unit,
     onFrameColorChange: (FrameColor) -> Unit,
     onOpenSafeLinksAutomaticallyChange: (Boolean) -> Unit,
-    onCheckDestinationsChange: (Boolean) -> Unit,
     onBack: () -> Unit,
 ) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp, vertical = 18.dp)) {
@@ -744,23 +719,6 @@ private fun SettingsPage(
                 )
             }
         }
-
-        Spacer(Modifier.height(28.dp))
-        androidx.compose.material3.HorizontalDivider(color = LocalSafeScanPalette.current.divider)
-        Spacer(Modifier.height(24.dp))
-
-        Text("Link checking", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Muted)
-        Spacer(Modifier.height(10.dp))
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("Check link destination", color = Ink, modifier = Modifier.weight(1f))
-            Switch(checked = checkDestinations, onCheckedChange = onCheckDestinationsChange)
-        }
-        Spacer(Modifier.height(6.dp))
-        Text(
-            "Uses the internet to follow redirects and look for password forms. The website can see that someone checked the link. Switch it off to check the address on your phone only.",
-            color = Muted,
-            fontSize = 13.sp,
-        )
 
         Spacer(Modifier.height(28.dp))
         androidx.compose.material3.HorizontalDivider(color = LocalSafeScanPalette.current.divider)
@@ -890,12 +848,6 @@ private fun ResultPage(result: Assessment, onProceed: () -> Unit, onScanAnother:
         Text(RiskDescriptions[result.levelIndex], color = Muted, fontSize = 14.sp)
         Spacer(Modifier.height(14.dp))
         UrlStrip(result.url, maxLines = 4)
-        if (result.finalUrl != result.url) {
-            Spacer(Modifier.height(8.dp))
-            Text("Leads to", color = Muted, fontSize = 12.sp)
-            Spacer(Modifier.height(4.dp))
-            UrlStrip(result.finalUrl, maxLines = 2)
-        }
         Spacer(Modifier.height(20.dp))
         Text("WHY", fontSize = 11.sp, color = Muted, fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp)
         Spacer(Modifier.height(5.dp))
@@ -906,7 +858,6 @@ private fun ResultPage(result: Assessment, onProceed: () -> Unit, onScanAnother:
                 listOf("${(result.modelScore * 100).toInt()}% similar to malicious links it learned from"),
                 if (result.modelScore >= 0.5) color else Muted,
             )
-            ReasonGroup("Destination check", result.destinationReasons, Muted)
             Spacer(Modifier.height(8.dp))
             Text("Risk score: ${result.score}/100. A low score is not a guarantee.", color = Muted, fontSize = 12.sp)
         }
@@ -995,7 +946,6 @@ private fun GuidePage(onBack: () -> Unit) {
             "Bare number addresses instead of names",
             "Look-alike letters and hidden @ tricks",
             "Suspicious URL patterns learned from QR examples",
-            "Redirects, password forms and file downloads",
         ).forEach { label ->
             Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Filled.Warning, contentDescription = null, tint = Muted, modifier = Modifier.size(16.dp))
@@ -1004,7 +954,7 @@ private fun GuidePage(onBack: () -> Unit) {
             }
         }
         Spacer(Modifier.height(18.dp))
-        Text("The address is checked on your phone. When the destination check is on, SafeScan also follows the link to look for warning signs, but it never runs the page.", color = Muted, fontSize = 12.sp)
+        Text("Checks run offline. SafeScan does not load the destination page during a scan.", color = Muted, fontSize = 12.sp)
     }
 }
 
@@ -1018,7 +968,7 @@ private fun AboutPage(onBack: () -> Unit) {
         Text("About SafeScan", fontSize = 25.sp, fontWeight = FontWeight.Bold, color = Ink)
         Spacer(Modifier.height(14.dp))
         Text(
-            "SafeScan is a QR-link safety checker created by Mohamad Izzuddin bin Zainuddin, a final-year Cyber Security student at the Faculty of Artificial Intelligence and Cyber Security (FAIX), Universiti Teknikal Malaysia Melaka (UTeM).",
+            "SafeScan is an offline QR-link safety checker created by Mohamad Izzuddin bin Zainuddin, a final-year Cyber Security student at the Faculty of Artificial Intelligence and Cyber Security (FAIX), Universiti Teknikal Malaysia Melaka (UTeM).",
             color = Ink,
             fontSize = 15.sp,
         )
@@ -1029,7 +979,7 @@ private fun AboutPage(onBack: () -> Unit) {
             fontSize = 14.sp,
         )
         Spacer(Modifier.height(18.dp))
-        Text("The address is checked on your phone. The destination check uses the internet and can be switched off in Settings. Scan history stays on your phone.", color = Muted, fontSize = 12.sp)
+        Text("Checks run on your device. SafeScan does not load the destination page during a scan. Scan history stays on your phone and is never used to retrain SafeScan.", color = Muted, fontSize = 12.sp)
     }
 }
 

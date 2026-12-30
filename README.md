@@ -1,6 +1,6 @@
 # SafeScan Android App
 
-SafeScan is a native Android app that scans QR codes, extracts a URL, runs the existing Random Forest model on-device, applies local Engine 2-style URL heuristics, and presents a five-level warning. The rules and the Random Forest run on the phone and need no backend or internet. An optional destination check (on by default, Settings > Link checking) uses the internet to follow redirects and look for warning signs. It never runs the page. Opening a link is handed off to the device browser.
+SafeScan is a native Android app that scans QR codes, extracts a URL, runs the existing Random Forest model on-device, applies local Engine 2-style URL heuristics, and presents a five-level warning. Scanning and assessment run fully on the phone and need no backend or internet connection. Opening a link is handed off to the device browser.
 
 ## Build and install
 
@@ -60,18 +60,17 @@ The generated asset is `app/src/main/assets/dataset_model.json.gz`. For a custom
 
 ## Scoring and navigation
 
-Every link goes through three checks:
+Every link goes through two checks on the phone:
 
 1. **Address rules** give 0-100 points, for example for a shortened link, an IP address or a suspicious keyword.
 2. **Random Forest** gives the chance (0-100%) that the address looks like a malicious one.
-3. **Destination check** gives 0-100 points for redirects, a different final site, errors, password forms, iframes and downloads. It is skipped when it is switched off, when there is no internet, or when the address is already Dangerous.
 
 ```text
-URL score   = 100 x (1 - (1 - rules/100) x (1 - 0.55 x forest))
-final score = the higher of: URL score, or 75% URL score + 25% destination
+model = 0.55 x (forest - 50%) / 50%      (0 when the forest is 50% or lower)
+score = 100 x (1 - (1 - rules/100) x (1 - model))
 ```
 
-Rules and Forest add risk on top of each other, so neither can hide a warning. The Forest alone can reach 55 (Suspicious); higher levels also need a rule or destination warning. If a link redirects to another website, that address is checked too and the higher URL score is used.
+Rules and Forest add risk on top of each other, so neither can hide a warning. An unsure Forest adds nothing. The Forest alone can reach 55 (Suspicious); higher levels also need a rule warning.
 
 | Level | Score |
 |---|---|
@@ -81,13 +80,11 @@ Rules and Forest add risk on top of each other, so neither can hide a warning. T
 | Likely dangerous | 60-69 |
 | Dangerous | 70-100 |
 
-Safe and Likely safe show **Open link**. Suspicious and higher show **Cancel** and **Open anyway**. The Python Engine 3 uses the same formula.
+Safe and Likely safe show **Open link**. Suspicious and higher show **Cancel** and **Open anyway**. The Python Engine 3 uses the same formula, then adds its own destination and redirect check, which needs the internet. The Android app has no destination check.
 
 Before the Forest check, the address is cleaned with the same rule used in training (`url_normalizer.py`): `http(s)://www.` is removed, only the first 34 characters are kept, and a country ending is made general (`.com.my` becomes `.com`). The rules still check the full address.
 
-The destination check refuses private and local network addresses, follows at most 5 redirects and reads at most 100 KB. The website can see that someone contacted it.
-
-The newest 100 results are saved in a private CSV file on the phone (`scan_history.csv`) and can be cleared from the Scan history page.
+The newest 100 results are saved in a private CSV file on the phone (`scan_history.csv`) and can be cleared from the Scan history page. They are never uploaded or used for training.
 
 Scores are a warning aid, not proof that a link is safe. The command `.\run.bat e2` runs the address rules only.
 
@@ -105,8 +102,7 @@ flowchart TD
     G --> H[Malicious-pattern score]
     E --> I[URL score]
     H --> I
-    I --> X[Destination and redirect check, if switched on]
-    X --> J[Five-level result and reasons]
+    I --> J[Five-level result and reasons]
     J --> Y[Scan history on the phone]
     J --> K[Safe or Likely safe shows Open link]
     J --> L[Higher risk shows Cancel or Open anyway]
